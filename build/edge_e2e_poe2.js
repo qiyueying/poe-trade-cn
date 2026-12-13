@@ -81,14 +81,41 @@ const filters={result:[{id:'status_filters',filters:[{id:'status',option:{option
     const line=document.getElementById('hl');
     const spans=line?line.querySelectorAll('.poe-cn-num'):[];
     const style=document.getElementById('poe-cn-hl-style');
+    const bi=document.querySelectorAll('.poe-cn-en');
+    const fetchEl=document.getElementById('fetch');
     return {count:spans.length,first:spans.length?spans[0].textContent:null,text:line?line.textContent:null,
-      style:!!style,whole:document.querySelectorAll('.poe-cn-num').length};
+      style:!!style,whole:document.querySelectorAll('.poe-cn-num').length,
+      bi:bi.length,biFirst:bi.length?bi[0].textContent:null,
+      biDisplay:bi.length?getComputedStyle(bi[0]).display:null,
+      fetchText:fetchEl?fetchEl.textContent:null};
   })())`,returnByValue:true});
   const hlv=JSON.parse(hl.result.value);
-  if(!hlv.style||!hlv.count||hlv.first!=='+42%'||hlv.text!=='+42% 总冰霜抗性'){
-    console.error('FAIL 数值高亮没有生效: '+hl.result.value);process.exit(1);
+  const hlMiss=[];
+  if(!hlv.style) hlMiss.push('缺样式');
+  if(!hlv.count||hlv.first!=='+42%') hlMiss.push('数值未包裹: first='+hlv.first);
+  if(!String(hlv.text||'').startsWith('+42% 总冰霜抗性')) hlMiss.push('#hl 文本='+hlv.text);
+  if(!hlv.bi) hlMiss.push('没有 .poe-cn-en 英文行');
+  else {
+    if(!String(hlv.biFirst).includes('Cold Resistance')) hlMiss.push('英文内容='+hlv.biFirst);
+    if(hlv.biDisplay!=='block') hlMiss.push('英文行未独占一行: display='+hlv.biDisplay);
+    if(!String(hlv.fetchText||'').startsWith('+42% 总冰霜抗性')) hlMiss.push('#fetch 中文未在前: '+hlv.fetchText);
   }
-  console.log('ok highlight: spans='+hlv.whole+' first='+hlv.first);
+  if(hlMiss.length){console.error('FAIL 高亮/中英对照未生效: '+hlMiss.join(' | '));process.exit(1);}
+  console.log('ok highlight: spans='+hlv.whole+' first='+hlv.first+' bi='+hlv.bi+' en='+hlv.biFirst);
+  // 官方页面重渲染会把英文副行一起冲掉，bilingual 必须在 200ms 补回。
+  // 固定等 700ms 再断言会偶发抢不过重渲染（headless 下定时器抖动），改成轮询到 3 秒。
+  await send('Runtime.evaluate',{expression:"document.getElementById('fetch').textContent='+42% 总冰霜抗性'"});
+  let rev={text:'',en:null};
+  for(let i=0;i<10;i++){
+    await new Promise(r=>setTimeout(r,300));
+    const re=await send('Runtime.evaluate',{expression:"JSON.stringify((function(){var el=document.getElementById('fetch');var span=el.querySelector('.poe-cn-en');return {text:el.textContent,en:span?span.textContent:null};})())",returnByValue:true});
+    rev=JSON.parse(re.result.value);
+    if(rev.en&&String(rev.en).includes('Cold Resistance')) break;
+  }
+  if(!rev.en||!String(rev.en).includes('Cold Resistance')){
+    console.error('FAIL 重渲染后英文副行没有补回: '+JSON.stringify(rev));process.exit(1);
+  }
+  console.log('ok bilingual restored after re-render: '+rev.en);
 
   const panel=await send('Runtime.evaluate',{expression:`JSON.stringify((function(){
     const host=document.getElementById('poe-cn-panel-host');
@@ -125,7 +152,7 @@ const filters={result:[{id:'status_filters',filters:[{id:'status',option:{option
   }
   if(!panelTarget) panelMiss.push('iframe 未真正加载: '+frameUrls.join(','));
   else {
-    for(const want of ['市集助手','汇率','词缀','关于']) if(!panelText.includes(want)) panelMiss.push('面板缺文字: '+want);
+    for(const want of ['市集助手','词缀','关于']) if(!panelText.includes(want)) panelMiss.push('面板缺文字: '+want);
   }
   if(panelMiss.length){console.error('FAIL 侧栏面板异常: '+panelMiss.join(' | '));process.exit(1);}
   console.error('ok   panel host: '+pn.width+' text='+panelText.replace(/\s+/g,' ').slice(0,80));

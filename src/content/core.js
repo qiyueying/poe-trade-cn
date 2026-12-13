@@ -80,6 +80,36 @@
       .replace(/\[([^\]]+)\]/g, '$1');
   }
 
+  /* The site renders a mod line as plain text, so the English original cannot
+   * share the node with our Chinese. Publish CN -> EN pairs into an inert DOM
+   * node instead: MAIN and ISOLATED worlds share the DOM but not JS globals. */
+  var PAIR_NODE_ID = 'poe-cn-mod-en';
+  var PAIR_LIMIT = 1200;
+  var modPairs = {};
+  var pairTimer = 0;
+
+  function publishPairs() {
+    pairTimer = 0;
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    var node = document.getElementById(PAIR_NODE_ID);
+    if (!node) {
+      node = document.createElement('script');
+      node.type = 'application/json';
+      node.id = PAIR_NODE_ID;
+      document.documentElement.appendChild(node);
+    }
+    try { node.textContent = JSON.stringify(modPairs); } catch (e) { /* ignore */ }
+  }
+
+  function rememberPair(cn, en) {
+    var value = String(en == null ? '' : en).trim();
+    if (!cn || !value || value === cn) return;
+    if (modPairs[cn] === value) return;
+    if (Object.keys(modPairs).length >= PAIR_LIMIT) modPairs = {};
+    modPairs[cn] = value;
+    if (!pairTimer) pairTimer = setTimeout(publishPairs, 50);
+  }
+
   function cleanText(value) {
     var s = stripMarkup(value).trim();
     if (!s) return '';
@@ -389,7 +419,10 @@
         if (!template || !CN_RE.test(template)) continue;
         if (!override) template = fixPolarity(template, description, D.lang === 'tw');
         var rendered = renderDescription(template, description);
-        if (rendered) mod.description = rendered;
+        if (rendered) {
+          rememberPair(rendered, stripMarkup(description));
+          mod.description = rendered;
+        }
       }
     }
 

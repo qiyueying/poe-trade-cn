@@ -51,7 +51,17 @@ check('popup page exists', !!popup && exists(popup), String(popup));
 const icons = Object.values(distManifest.icons || {});
 check('every icon exists', icons.every((rel) => exists(rel)), icons.join(', '));
 
-check('host permission covers poe.ninja', (distManifest.host_permissions || []).some((p) => p.includes('poe.ninja')));
+check('host permissions stay on pathofexile only', (distManifest.host_permissions || []).every((p) => p.includes('pathofexile.com')));
+check('bilingual script is injected', (distManifest.content_scripts || []).some((s) => (s.js || []).includes('content/bilingual.js')));
+check('panel drops the rate module', !war.includes('panel/rates.js'));
+check('saved-search store is web accessible', war.includes('panel/store.js'));
+
+const panelHtml = fs.readFileSync(path.join(DIST, 'panel', 'panel.html'), 'utf8');
+const storeAt = panelHtml.indexOf('src="store.js"');
+const panelAt = panelHtml.indexOf('src="panel.js"');
+check('panel loads store before panel.js', storeAt > -1 && panelAt > storeAt, String([storeAt, panelAt]));
+check('panel has the saved pane', /data-pane="saved"/.test(panelHtml) && panelHtml.includes('savedList'));
+check('panel exposes the price folder entry', panelHtml.includes('newPriceFolder'));
 
 console.log(failed ? 'FAILED ' + failed : 'manifest checks passed');
 process.exit(failed ? 1 : 0);

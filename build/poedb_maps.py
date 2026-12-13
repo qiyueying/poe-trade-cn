@@ -30,7 +30,9 @@ UNIQUE_RE = re.compile(
 UNIQUE_RE2 = re.compile(
     r'<a class="[^"]*UniqueItem[^"]*"[^>]*href="([^"]+)"[^>]*>([^<]{1,80})</a>'
 )
-GEM_RE = re.compile(r'<a class="gem_[^"]*"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>')
+# 宝石页有两种锚点：<a class="gemitem">名字</a> 和 <a class="gem_blue">名字</a>，
+# 只匹配 gem_* 会漏掉全部 skill/support 宝石名。
+GEM_RE = re.compile(r'<a class="gem[^"]*"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>')
 
 
 def norm(value: str) -> str:

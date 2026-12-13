@@ -63,6 +63,8 @@
     if (!parent || parent.nodeType !== 1) return false;
     if (SKIP_TAGS.test(parent.tagName)) return false;
     if (parent.classList && parent.classList.contains(CLS)) return false;
+    if (parent.classList && parent.classList.contains('poe-cn-en')) return false;
+    if (parent.closest && parent.closest('.poe-cn-en')) return false;
     if (parent.closest && parent.closest('#poe-cn-panel-host')) return false;
     if (parent.getAttribute && parent.getAttribute('data-poe-cn-hl') === '1') return false;
     return interesting(node.nodeValue);

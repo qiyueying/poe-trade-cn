@@ -41,6 +41,7 @@
     var m = path.match(/\/api\/trade2?\/data\/(stats|items|static|filters)(?:[\/?]|$)/);
     if (m) return m[1];
     if (/\/api\/trade2?\/fetch(?:\/|$)/.test(path)) return 'fetch';
+    if (/\/api\/trade2?\/search(?:\/|$)/.test(path)) return 'search';
     return '';
   }
 
@@ -51,6 +52,54 @@
     if (kind === 'filters') return C.translateFilters(data, D);
     if (kind === 'fetch') return C.translateFetch(data, D);
     return data;
+  }
+
+  /* 收藏搜索词：MAIN world 抓到的搜索条件要交给隔离世界（面板由隔离世界的中继
+   * 转发），两个世界不共享 JS 全局，所以同时写 DOM 节点 + 抛 DOM 事件。 */
+  var SEARCH_EVENT = 'poe-cn-search';
+  var SEARCH_NODE_ID = 'poe-cn-last-search';
+
+  function publishSearch(info) {
+    if (!info) return;
+    var text = JSON.stringify(info);
+    try {
+      var node = document.getElementById(SEARCH_NODE_ID);
+      if (!node) {
+        node = document.createElement('script');
+        node.type = 'application/json';
+        node.id = SEARCH_NODE_ID;
+        (document.body || document.documentElement).appendChild(node);
+      }
+      node.textContent = text;
+    } catch (e) { /* 页面还没准备好 */ }
+    try {
+      document.dispatchEvent(new CustomEvent(SEARCH_EVENT, { detail: text }));
+    } catch (e) { /* 老浏览器 */ }
+  }
+
+  function pagePathOf(apiPath) {
+    return String(apiPath || '').replace(/^\/api(?=\/)/, '');
+  }
+
+  function searchInfo(apiPath, body) {
+    var path = String(apiPath || '');
+    if (!/\/api\/trade2?\/search(?:\/|$)/.test(path)) return null;
+    var data = body;
+    if (typeof data === 'string') {
+      try { data = JSON.parse(data); } catch (e) { return null; }
+    }
+    if (!data || typeof data !== 'object') return null;
+    if (data.query === undefined && data.exchange === undefined) return null;
+    var page = pagePathOf(path);
+    var m = page.match(/^\/trade2?\/search\/(.+)$/);
+    return {
+      body: data,
+      game: location.pathname.indexOf('/trade2/') === 0 ? 'poe2' : 'poe1',
+      league: m ? decodeURIComponent(m[1].replace(/^poe2\//, '')) : '',
+      page: page,
+      api: path,
+      at: Date.now()
+    };
   }
 
   /* The trade site stores its API payloads in lscache.  A stale English copy
@@ -74,6 +123,7 @@
       var url = typeof input === 'string' ? input : (input && input.url) || '';
       var kind = kindOf(url);
       var promise = nativeFetch.apply(this, arguments);
+      if (kind === 'search') publishSearch(searchInfo(pathOf(url), init && init.body));
       if (!kind) return promise;
       return promise.then(function (response) {
         if (!response || !response.ok) return response;
@@ -119,8 +169,11 @@
       this.__poeCnUrl = url;
       return nativeOpen.apply(this, arguments);
     };
-    XMLHttpRequest.prototype.send = function () {
+    XMLHttpRequest.prototype.send = function (body) {
       var xhr = this;
+      if (kindOf(xhr.__poeCnUrl) === 'search') {
+        publishSearch(searchInfo(pathOf(xhr.__poeCnUrl), body));
+      }
       /* jQuery-style onreadystatechange and plain onload must see Chinese
        * before the page's own callback runs, so wrap both here. */
       var ready = xhr.onreadystatechange;
@@ -148,6 +201,12 @@
       return nativeSend.apply(this, arguments);
     };
   } catch (e) { /* very old browser */ }
+
+  /* 通过 ?q= 分享链接打开时，页面还没发过搜索请求，这里补一次。 */
+  try {
+    var qToken = new URLSearchParams(location.search).get('q') || '';
+    if (qToken) publishSearch(searchInfo('/api' + location.pathname, qToken));
+  } catch (e) { /* 不支持 URLSearchParams */ }
 
   /* DOM translation */
   var SKIP = 'script,style,noscript,textarea,input,code,pre,[contenteditable="true"],[data-poe-cn-skip]';

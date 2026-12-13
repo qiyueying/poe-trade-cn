@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
 DIST = os.path.join(ROOT, "dist", "poe-trade-cn")
 OUT = os.path.join(ROOT, "build", "out")
-VERSION = "1.2.0"
+VERSION = "1.4.0"
 DATA_VERSION = ""
 RAW = os.path.join(ROOT, "build", "raw")
 EXT_DATA = os.path.join(ROOT, "extension", "data")
@@ -70,13 +70,16 @@ def norm(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value).strip("_")
 
 
+CJK_RE = re.compile(r"[\u3400-\u9fff]")
+
+
 def clean_cn(value: str) -> str:
+    """Only a name with 汉字 counts as translated; poedb returns [DNT] and
+    not-yet-localized uniques verbatim, and those must not enter the dictionary."""
     value = (value or "").strip()
-    if not value:
+    if not value or not CJK_RE.search(value):
         return ""
-    if re.search(r"[\u3400-\u9fff]", value):
-        value = re.sub(r"\s*\([A-Za-z][^)]*\)\s*$", "", value).strip()
-    return value
+    return re.sub(r"\s*\([A-Za-z][^)]*\)\s*$", "", value).strip()
 
 
 def load_poedb() -> dict[str, dict[str, dict[str, str]]]:
@@ -116,6 +119,15 @@ def stats_payload(en: dict, loc: dict):
     loc_stats = {}
     loc_options = {}
     group_labels = {}
+    en_text_by_id = {}
+    for group in en.get("result", []):
+        for entry in group.get("entries", []):
+            if entry.get("id") and entry.get("text"):
+                en_text_by_id[entry["id"]] = entry["text"]
+
+    # 同一句词缀在 fractured / desecrated / crafted 等分组里会按底材各生成一个 id，
+    # 而本地化 API 只收录其中一部分 id。用英文原文给已翻译的 id 建索引，剩下的借用同句译文。
+    loc_by_en_text = {}
     for group in loc.get("result", []):
         gid = group.get("id")
         if gid and group.get("label"):
@@ -126,6 +138,9 @@ def stats_payload(en: dict, loc: dict):
                 continue
             if entry.get("text"):
                 loc_stats[eid] = entry["text"]
+                en_text = en_text_by_id.get(eid)
+                if en_text:
+                    loc_by_en_text.setdefault(en_text, set()).add(entry["text"])
             options = (entry.get("option") or {}).get("options") or []
             for option in options:
                 if option.get("id") is None:
@@ -134,22 +149,47 @@ def stats_payload(en: dict, loc: dict):
                     loc_options[eid + "\u0000" + str(option["id"])] = option["text"]
 
     stats = {}
+    borrowed = 0
+    english_left = 0
     for group in en.get("result", []):
         for entry in group.get("entries", []):
             eid = entry.get("id")
             if not eid:
                 continue
-            text = loc_stats.get(eid) or entry.get("text") or ""
+            en_text = entry.get("text") or ""
+            text = loc_stats.get(eid) or ""
+            if not text and en_text:
+                same = loc_by_en_text.get(en_text)
+                if same and len(same) == 1:
+                    text = next(iter(same))
+                    borrowed += 1
+            if not text:
+                text = en_text
+                if en_text:
+                    english_left += 1
             if text:
                 stats[eid] = text
-    return stats, loc_options, group_labels
+    return stats, loc_options, group_labels, {
+        "statsBorrowed": borrowed,
+        "statsEnglish": english_left,
+    }
 
 
-def items_payload(en: dict, loc: dict, dictionary: dict[str, str], poedb: dict[str, str], tw: bool):
+def items_payload(en: dict, loc: dict, dictionary: dict[str, str], poedb: dict[str, str],
+                  tw: bool, static_names: dict[str, str] | None = None):
     loc_groups = {g.get("id"): g for g in loc.get("result", [])}
     group_labels = {gid: g.get("label") for gid, g in loc_groups.items() if g.get("label")}
     types, names, items, item_norms, variants = {}, {}, {}, {}, {}
     unique_count = 0
+    static_names = static_names or {}
+
+    def resolve(value: str) -> str:
+        out = translated_name(value, dictionary, poedb, tw)
+        # 编年史还没收录的通货（新赛季的熔炉标记、预兆、灵魂核心）在官方
+        # static 响应里有中文，按英文原文借用。
+        if not out:
+            out = static_names.get(value, "")
+        return out
 
     def put(key: str, value: str):
         if not key or not value:
@@ -176,8 +216,8 @@ def items_payload(en: dict, loc: dict, dictionary: dict[str, str], poedb: dict[s
             etype = entry.get("type") or ""
             ename = entry.get("name") or ""
             edisc = entry.get("disc") or ""
-            loc_type = translated_name(etype, dictionary, poedb, tw)
-            loc_name = translated_name(ename, dictionary, poedb, tw) if ename else ""
+            loc_type = resolve(etype)
+            loc_name = resolve(ename) if ename else ""
             if loc_type:
                 types[etype] = loc_type
                 put(etype, loc_type)
@@ -219,6 +259,23 @@ def static_payload(en: dict, loc: dict):
     return {k: v for k, v in static.items() if v}, loc_groups
 
 
+def static_name_index(en: dict, loc: dict) -> dict[str, str]:
+    """英文名 -> 中文名，用官方 static 响应的条目 id 对齐（id 两边都有）。"""
+    loc_by_id = {}
+    for group in loc.get("result", []):
+        for entry in group.get("entries", []):
+            if entry.get("id") and entry.get("text"):
+                loc_by_id[entry["id"]] = entry["text"]
+    index = {}
+    for group in en.get("result", []):
+        for entry in group.get("entries", []):
+            en_text = entry.get("text") or ""
+            loc_text = loc_by_id.get(entry.get("id")) or ""
+            if en_text and loc_text:
+                index.setdefault(en_text, loc_text)
+    return index
+
+
 def make_icons(icon_dir: str):
     os.makedirs(icon_dir, exist_ok=True)
     for size in (16, 32, 48, 128):
@@ -245,17 +302,18 @@ def build_payload(game: str, lang: str, dictionary: dict[str, str], poedb: dict[
     raw = os.path.join(RAW, game)
     en = read_json(os.path.join(raw, "en", "stats.json"))
     loc = read_json(os.path.join(raw, lang, "stats.json"))
-    stats, stat_options, stat_groups = stats_payload(en, loc)
-
-    en_items = read_json(os.path.join(raw, "en", "items.json"))
-    loc_items = read_json(os.path.join(raw, lang, "items.json"))
-    types, names, items, item_norms, variants, item_groups, unique_count = items_payload(
-        en_items, loc_items, dictionary, poedb, lang == "tw"
-    )
+    stats, stat_options, stat_groups, stat_meta = stats_payload(en, loc)
 
     en_static = read_json(os.path.join(raw, "en", "static.json"))
     loc_static = read_json(os.path.join(raw, lang, "static.json"))
     static_text, static_groups = static_payload(en_static, loc_static)
+
+    en_items = read_json(os.path.join(raw, "en", "items.json"))
+    loc_items = read_json(os.path.join(raw, lang, "items.json"))
+    types, names, items, item_norms, variants, item_groups, unique_count = items_payload(
+        en_items, loc_items, dictionary, poedb, lang == "tw",
+        static_name_index(en_static, loc_static),
+    )
 
     loc_filters = read_json(os.path.join(raw, lang, "filters.json")).get("result", [])
     en_filters = read_json(os.path.join(raw, "en", "filters.json")).get("result", [])
@@ -282,6 +340,8 @@ def build_payload(game: str, lang: str, dictionary: dict[str, str], poedb: dict[
     }
     summary = {
         "stats": len(stats),
+        "statsBorrowed": stat_meta["statsBorrowed"],
+        "statsEnglish": stat_meta["statsEnglish"],
         "statOptions": len(stat_options),
         "statGroups": len(stat_groups),
         "types": len(types),

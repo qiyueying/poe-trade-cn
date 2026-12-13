@@ -72,8 +72,6 @@ function Start-E2EBrowser {
   if (-not $edge) { Write-Warning '未找到 msedge.exe，跳过 e2e'; return $null }
   if (-not (Test-Path 'dist/poe-trade-cn')) { throw 'dist/poe-trade-cn 不存在，先构建再跑 e2e。' }
   $profile = Join-Path (Get-Location) 'build\edge-ext-profile-e2e'
-  # 目录必须存在且可写，否则 Edge 弹「无法创建数据目录」并直接退出。
-  if (-not (Test-Path $profile)) { New-Item -ItemType Directory -Path $profile -Force | Out-Null }
   $ext = (Resolve-Path 'dist/poe-trade-cn').Path
   # 上一轮遗留的 Edge 会占住 9444 和这个用户目录：新进程附着到旧实例后命令行参数被忽略，
   # 扩展没加载、页面保持英文，而 e2e 只打印证据、当时不会报错。先杀掉监听者再启动。
@@ -97,6 +95,16 @@ function Start-E2EBrowser {
     Write-Host "  killed stale edge pid $($s.OwningProcess) on 9444"
   }
   if ($stale) { Start-Sleep -Milliseconds 800 }
+
+  # 复用旧 profile 必定失效：dist 是每轮重建的（rm -rf + copytree），profile 里登记的扩展
+  # 内容与磁盘对不上，Edge 就不注入内容脚本——页面保持英文、marker=null，而
+  # --load-extension 与 CDP 都照样报“加载成功”。实测删掉 profile 即恢复，所以每轮都换新的。
+  if (Test-Path $profile) {
+    Remove-Item -Recurse -Force $profile
+    Write-Host "  wiped previous profile"
+  }
+  # 目录必须存在且可写，否则 Edge 弹「无法创建数据目录」并直接退出。
+  New-Item -ItemType Directory -Path $profile -Force | Out-Null
 
   $proc = Start-Process $edge -PassThru -ArgumentList @(
     # Edge 157 起忽略 --load-extension（品牌版），这个开关把命令行加载恢复回来；
@@ -126,17 +134,22 @@ if (-not $SkipDict) {
 Invoke-Py @('build/build_extension.py')
 
 if (-not $SkipTests) {
-  foreach ($t in @('build/check_data.js', 'build/test_core.js', 'build/test_lang.js')) { Invoke-Node $t }
+  foreach ($t in @('build/check_data.js', 'build/check_manifest.js', 'build/test_core.js', 'build/test_lang.js',
+                   'build/test_highlight.js', 'build/test_bilingual.js',
+                   'build/test_store.js')) { Invoke-Node $t }
 }
 if (-not $SkipE2E) {
-  $edgeProc = $null
-  try {
-    $edgeProc = Start-E2EBrowser
-    if ($edgeProc) {
-      # Edge 157 品牌版会静默忽略 --load-extension（页面保持英文、marker=null），
-      # 只能通过 CDP 把 dist 装进去；装不上直接失败，不要往下跑 e2e。
-      Invoke-Node 'build/load_extension.js'
-      foreach ($t in @('build/edge_e2e.js', 'build/edge_e2e_poe2.js')) {
+  $e2eOk = $false
+  foreach ($attempt in 1..2) {
+    $edgeProc = $null
+    if ($attempt -gt 1) { Write-Warning 'e2e 重跑一轮（重新起浏览器 + 干净 profile）' }
+    try {
+      $edgeProc = Start-E2EBrowser
+      if (-not $edgeProc) { $e2eOk = $true; break }
+      # 扩展靠 --load-extension + disable-features 开关装载；CDP 的 load_extension.js
+      # 只在品牌版重新忽略该开关时手工兜底（见 MAINTAINING §7），平时不要双装，
+      # 两份同源内容脚本会互抢 DOM 桥，poe2 的“重渲染后补回英文副行”会偶发失败。
+      foreach ($t in @('build/edge_e2e.js', 'build/edge_e2e_poe2.js', 'build/edge_e2e_saved.js')) {
         try { Invoke-Node $t }
         catch {
           # 冷启动时扩展脚本可能还没加载完，重跑一次
@@ -145,10 +158,16 @@ if (-not $SkipE2E) {
           Invoke-Node $t
         }
       }
+      $e2eOk = $true
+    } catch {
+      Write-Warning "e2e 第 $attempt 轮失败：$($_.Exception.Message)"
+    } finally {
+      if ($edgeProc) { Stop-Process -Id $edgeProc.Id -Force -ErrorAction SilentlyContinue }
+      Start-Sleep -Milliseconds 500
     }
-  } finally {
-    if ($edgeProc) { Stop-Process -Id $edgeProc.Id -Force -ErrorAction SilentlyContinue }
+    if ($e2eOk) { break }
   }
+  if (-not $e2eOk) { throw 'e2e 两轮都失败：先手测真实页面，再按 §7 手工起浏览器定位。' }
 }
 
 Write-Host ''

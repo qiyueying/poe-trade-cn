@@ -26,6 +26,12 @@ POE2_CLASSES = [
     "Crossbows", "Foci", "Gloves", "Helmets", "Jewels", "Life_Flasks",
     "Mana_Flasks", "Quarterstaves", "Quivers", "Rings", "Sceptres", "Shields",
     "Spears", "Staves", "Two_Hand_Maces", "Wands", "Currency", "Gems",
+    # 1.0 新增底材：单手/双手剑斧锤、连枷、陷阱、匕首、爪、塔盾/圆盾，
+    # 以及符文与辅助宝石（新宝石名只在 Support_Gems / Skill_Gems 页上）。
+    "One_Hand_Swords", "Two_Hand_Swords", "One_Hand_Axes", "Two_Hand_Axes",
+    "One_Hand_Maces", "Flails", "Traps", "Daggers", "Claws",
+    "Tower_Shields", "Crest_Shields", "Targes", "Runes", "Support_Gems",
+    "Skill_Gems", "Spirit_Gems", "Lineage_Supports", "Omen", "Soul_Core",
     "Unique_item",
 ]
 
@@ -35,7 +41,7 @@ POE1_CLASSES = [
     "One_Hand_Axes", "One_Hand_Maces", "One_Hand_Swords", "Quivers", "Rings",
     "Sceptres", "Shields", "Staves", "Thrusting_One_Hand_Swords",
     "Two_Hand_Axes", "Two_Hand_Maces", "Two_Hand_Swords", "Wands",
-    "Warstaves", "Currency", "Unique_item",
+    "Warstaves", "Currency", "Viscera", "Unique_item",
 ]
 
 SITES = {
